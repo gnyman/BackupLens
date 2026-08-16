@@ -240,15 +240,39 @@ class BackupLens:
 
     def _auto_detect_backup(self):
         system = platform.system()
+        if system == "Darwin":
+            # MobileSync is protected by macOS privacy controls. Let the user
+            # choose a backup through the native folder picker instead of
+            # requesting broad Full Disk Access merely for auto-detection.
+            self.status_var.set(
+                "Click Browse and choose an iPhone/iPad backup folder."
+            )
+            return
+
         base = self.BACKUP_PATHS.get(system)
         if base and os.path.isdir(base):
-            subs = [
-                os.path.join(base, d) for d in os.listdir(base)
-                if os.path.isdir(os.path.join(base, d))
-            ]
+            try:
+                subs = [
+                    os.path.join(base, d) for d in os.listdir(base)
+                    if os.path.isdir(os.path.join(base, d))
+                ]
+            except PermissionError:
+                self.status_var.set(
+                    "Backup folder access was denied. Select it manually."
+                )
+                return
+            except OSError as error:
+                self.status_var.set(
+                    f"Could not scan the backup folder: {error}"
+                )
+                return
             if subs:
                 # Pick the most recently modified backup
-                subs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                try:
+                    subs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                except OSError:
+                    # A backup may disappear while Finder/iTunes is updating it.
+                    pass
                 self.path_var.set(subs[0])
                 self.status_var.set(
                     f"Auto-detected backup: {os.path.basename(subs[0])}. "
@@ -264,7 +288,21 @@ class BackupLens:
             initialdir=initial if os.path.isdir(initial) else None,
         )
         if path:
+            if not self._has_backup_manifest(path):
+                messagebox.showerror(
+                    "Not an iPhone Backup",
+                    "The selected folder does not contain Manifest.plist.\n\n"
+                    "Select an individual device backup folder, not the "
+                    "parent folder that contains all backups.",
+                )
+                self.status_var.set(
+                    "No Manifest.plist found. Select an individual backup."
+                )
+                return
             self.path_var.set(path)
+            self.status_var.set(
+                "Backup selected. Enter your password to decrypt."
+            )
 
     # ── Decryption ───────────────────────────────────────────
 
@@ -274,6 +312,17 @@ class BackupLens:
 
         if not backup_dir or not os.path.isdir(backup_dir):
             messagebox.showerror("Error", "Please select a valid backup folder.")
+            return
+        if not self._has_backup_manifest(backup_dir):
+            messagebox.showerror(
+                "Not an iPhone Backup",
+                "The selected folder does not contain Manifest.plist.\n\n"
+                "Select an individual device backup folder, not the parent "
+                "folder that contains all backups.",
+            )
+            self.status_var.set(
+                "No Manifest.plist found. Select an individual backup."
+            )
             return
         if not passphrase:
             messagebox.showerror("Error",
@@ -621,6 +670,11 @@ class BackupLens:
         self.root.after(0, lambda: messagebox.showinfo("Done", msg))
 
     # ── Helpers ──────────────────────────────────────────────
+
+    @staticmethod
+    def _has_backup_manifest(path):
+        """Return whether path looks like an individual iOS backup root."""
+        return os.path.isfile(os.path.join(path, "Manifest.plist"))
 
     @staticmethod
     def _format_size(size):

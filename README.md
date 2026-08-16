@@ -79,6 +79,40 @@ python backuplens.py
 
 That's it. No build step, no Docker, no config files.
 
+### Standalone macOS app
+
+To create a self-contained app, run the build on the target Mac architecture. The
+ZIP includes Python, Tk, and all Python dependencies; recipients do not need to
+install Python.
+
+Prerequisites:
+
+- macOS on Apple Silicon (`arm64`) or Intel (`x86_64`)
+- A Python 3 installation that includes Tkinter (the python.org installer does)
+- [uv](https://docs.astral.sh/uv/), installable with `brew install uv`
+- Xcode Command Line Tools (`xcode-select --install`)
+
+```bash
+make package
+```
+
+The result is `dist/BackupLens-1.0.0-macos-arm64.zip` on Apple Silicon or
+`dist/BackupLens-1.0.0-macos-x86_64.zip` on Intel. Each ZIP contains
+`BackupLens.app`. Run the command once on each architecture to publish separate
+native builds. Use `make app` to skip ZIP creation and `make clean` to remove all
+generated build files.
+
+These local builds are unsigned. macOS may require the recipient to right-click
+the app and choose **Open** the first time. Public releases should additionally
+be signed with a Developer ID and notarized by Apple.
+
+macOS protects the MobileSync backup directory, so BackupLens does not scan it
+automatically. Click **Browse** and select the individual backup folder using
+the native macOS folder picker. This grants access to the folder you selected
+without requiring Full Disk Access. You may need to select it again after
+restarting the app. Launch the app bundle from Finder or with
+`open BackupLens.app`, rather than running its inner executable directly.
+
 ---
 
 ## Usage
