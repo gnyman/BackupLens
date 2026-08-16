@@ -49,3 +49,29 @@ jobs:
           name: BackupLens-macos-${{ matrix.arch }}
           path: dist/BackupLens-*-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download macOS application ZIPs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: BackupLens-macos-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME"
+          release-assets/*.zip
+          --verify-tag
+          --generate-notes
+          --title "BackupLens $GITHUB_REF_NAME"

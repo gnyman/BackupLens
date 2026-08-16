@@ -96,8 +96,8 @@ Prerequisites:
 make package
 ```
 
-The result is `dist/BackupLens-1.0.0-macos-arm64.zip` on Apple Silicon or
-`dist/BackupLens-1.0.0-macos-x86_64.zip` on Intel. Each ZIP contains
+The result is `dist/BackupLens-1.0.1-macos-arm64.zip` on Apple Silicon or
+`dist/BackupLens-1.0.1-macos-x86_64.zip` on Intel. Each ZIP contains
 `BackupLens.app`. Run the command once on each architecture to publish separate
 native builds. Use `make app` to skip ZIP creation and `make clean` to remove all
 generated build files.
