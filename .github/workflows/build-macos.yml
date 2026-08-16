@@ -3,6 +3,8 @@ name: Build macOS apps
 on:
   workflow_dispatch:
   push:
+    branches:
+      - "**"
     tags:
       - "v*"
   pull_request:
