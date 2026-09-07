@@ -16,7 +16,6 @@ import threading
 import os
 import plistlib
 import platform
-import shutil
 from datetime import datetime
 
 __version__ = "1.0.2"
@@ -630,7 +629,7 @@ class BackupLens:
                     errors += 1
                     continue
 
-                file_id, domain, rel_path, _, _ = info
+                _, domain, rel_path, _, _ = info
                 if not rel_path:
                     skipped += 1
                     continue
@@ -645,19 +644,12 @@ class BackupLens:
 
                 os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
-                try:
-                    self.backup.extract_file(
-                        relative_path=rel_path, domain=domain,
-                        output_filename=out_path,
-                    )
-                    extracted += 1
-                except Exception:
-                    src = os.path.join(self.backup_dir, file_id[:2], file_id)
-                    if os.path.exists(src):
-                        shutil.copy2(src, out_path)
-                        extracted += 1
-                    else:
-                        errors += 1
+                self.backup.extract_file(
+                    relative_path=rel_path,
+                    domain_like=domain,
+                    output_filename=out_path,
+                )
+                extracted += 1
             except Exception:
                 errors += 1
 
