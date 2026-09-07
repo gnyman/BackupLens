@@ -12,13 +12,13 @@ https://github.com/mrgunes/BackupLens
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import threading
 import os
 import plistlib
 import platform
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 APP_NAME = "BackupLens"
 
 
@@ -44,6 +44,15 @@ class BackupLens:
         self.backup = None
         self.backup_dir = None
         self.file_list = []
+        self.categories = {}
+        self.total_files = 0
+        self.load_request_id = 0
+        # iphone_backup_decrypt retains a SQLite connection internally. Keep
+        # every operation that touches the backup on one thread so SQLite's
+        # thread-affinity requirement is respected.
+        self.backup_worker = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="backuplens-backup"
+        )
 
         self._apply_style()
         self._build_ui()
@@ -184,6 +193,17 @@ class BackupLens:
         # Left: categories
         left_frame = ttk.LabelFrame(paned, text="Categories", padding=6)
         paned.add(left_frame, weight=1)
+
+        category_toolbar = ttk.Frame(left_frame)
+        category_toolbar.pack(fill="x", pady=(0, 6))
+        ttk.Label(category_toolbar, text="Filter:").pack(side="left")
+        self.category_search_var = tk.StringVar()
+        self.category_search_var.trace_add(
+            "write", lambda *a: self._filter_categories()
+        )
+        ttk.Entry(
+            category_toolbar, textvariable=self.category_search_var, width=24
+        ).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
         self.domain_tree = ttk.Treeview(left_frame, show="tree",
                                          selectmode="browse")
@@ -332,8 +352,7 @@ class BackupLens:
         self.status_var.set("Decrypting... this may take a moment.")
         self.root.update_idletasks()
 
-        threading.Thread(target=self._decrypt_thread,
-                          args=(backup_dir, passphrase), daemon=True).start()
+        self.backup_worker.submit(self._decrypt_thread, backup_dir, passphrase)
 
     def _query_manifest(self, callback, *args):
         """Execute a callback with a manifest DB cursor (context-managed)."""
@@ -388,8 +407,6 @@ class BackupLens:
         self.status_var.set(
             f"Decrypted! {total_files:,} files across {len(domains)} domains."
         )
-        self.domain_tree.delete(*self.domain_tree.get_children())
-
         categories = {}
         friendly = {
             "CameraRollDomain": "Camera Roll / Photos",
@@ -407,9 +424,6 @@ class BackupLens:
             "SysSharedContainerDomain": "Shared Containers",
         }
 
-        self.domain_tree.insert("", "end", iid="__ALL__",
-                                 text=f"All Files ({total_files:,})")
-
         for domain in domains:
             base = domain.split("-")[0] if "-" in domain else domain
             name = friendly.get(domain, friendly.get(base, None))
@@ -426,13 +440,40 @@ class BackupLens:
 
             categories.setdefault(cat, []).append(domain)
 
-        for cat in sorted(categories):
+        self.categories = categories
+        self.total_files = total_files
+        self._filter_categories()
+
+    def _filter_categories(self):
+        """Render categories and domains matching the category search."""
+        self.load_request_id += 1
+        query = self.category_search_var.get().lower().strip()
+        self.domain_tree.delete(*self.domain_tree.get_children())
+
+        if not query:
+            self.domain_tree.insert(
+                "", "end", iid="__ALL__",
+                text=f"All Files ({self.total_files:,})",
+            )
+
+        for cat in sorted(self.categories):
+            domains = self.categories[cat]
+            if query in cat.lower():
+                matching_domains = domains
+            else:
+                matching_domains = [
+                    domain for domain in domains if query in domain.lower()
+                ]
+            if not matching_domains:
+                continue
+
             cat_id = f"__CAT__{cat}"
             self.domain_tree.insert(
                 "", "end", iid=cat_id,
-                text=f"{cat} ({len(categories[cat])})",
+                text=f"{cat} ({len(matching_domains)})",
+                open=bool(query),
             )
-            for domain in sorted(categories[cat]):
+            for domain in sorted(matching_domains):
                 self.domain_tree.insert(cat_id, "end", iid=domain,
                                          text=domain)
 
@@ -460,20 +501,29 @@ class BackupLens:
             return
         self.status_var.set("Loading files...")
         self.root.update_idletasks()
-        threading.Thread(target=self._load_files, args=(sel[0],),
-                          daemon=True).start()
+        self.load_request_id += 1
+        request_id = self.load_request_id
+        self.backup_worker.submit(self._load_files, sel[0], request_id)
 
-    def _load_files(self, selected):
+    def _load_files(self, selected, request_id):
         try:
-            if selected.startswith("__CAT__"):
-                self.root.after(0, self._load_category_files, selected)
-                return
-
             def query(cur):
                 if selected == "__ALL__":
                     cur.execute(
                         "SELECT fileID, domain, relativePath, flags, file "
                         "FROM Files WHERE flags=1 LIMIT 10000"
+                    )
+                elif selected.startswith("__CAT__"):
+                    category = selected[len("__CAT__"):]
+                    domains = self.categories.get(category, [])
+                    if not domains:
+                        return []
+                    placeholders = ",".join("?" * len(domains))
+                    cur.execute(
+                        f"SELECT fileID, domain, relativePath, flags, file "
+                        f"FROM Files WHERE domain IN ({placeholders}) "
+                        f"AND flags=1 LIMIT 10000",
+                        domains,
                     )
                 else:
                     cur.execute(
@@ -485,40 +535,22 @@ class BackupLens:
 
             rows = self._query_manifest(query)
             file_data = self._parse_file_rows(rows)
-            self.root.after(0, self._populate_files, file_data)
+            self.root.after(
+                0, self._populate_files_if_current, request_id, file_data
+            )
 
         except Exception as e:
             self.root.after(
-                0, lambda: self.status_var.set(f"Error loading: {e}")
+                0, self._show_load_error_if_current, request_id, str(e)
             )
 
-    def _load_category_files(self, cat_id):
-        children = self.domain_tree.get_children(cat_id)
-        if not children:
-            return
-        domains = list(children)
-        placeholders = ",".join("?" * len(domains))
-        threading.Thread(target=self._query_domains,
-                          args=(domains, placeholders), daemon=True).start()
+    def _populate_files_if_current(self, request_id, file_data):
+        if request_id == self.load_request_id:
+            self._populate_files(file_data)
 
-    def _query_domains(self, domains, placeholders):
-        try:
-            def query(cur):
-                cur.execute(
-                    f"SELECT fileID, domain, relativePath, flags, file "
-                    f"FROM Files WHERE domain IN ({placeholders}) "
-                    f"AND flags=1 LIMIT 10000",
-                    domains,
-                )
-                return cur.fetchall()
-
-            rows = self._query_manifest(query)
-            file_data = self._parse_file_rows(rows)
-            self.root.after(0, self._populate_files, file_data)
-        except Exception as e:
-            self.root.after(
-                0, lambda: self.status_var.set(f"Error: {e}")
-            )
+    def _show_load_error_if_current(self, request_id, error):
+        if request_id == self.load_request_id:
+            self.status_var.set(f"Error loading: {error}")
 
     def _parse_file_rows(self, rows):
         """Parse raw DB rows into display-friendly tuples."""
@@ -610,8 +642,7 @@ class BackupLens:
             return
         self.status_var.set(f"Extracting {len(file_ids)} files...")
         self.root.update_idletasks()
-        threading.Thread(target=self._extract_thread,
-                          args=(file_ids, dest), daemon=True).start()
+        self.backup_worker.submit(self._extract_thread, file_ids, dest)
 
     def _extract_thread(self, file_ids, dest):
         extracted = 0
